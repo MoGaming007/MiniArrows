@@ -1,0 +1,224 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+class ArrowKeys : Form
+{
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+    static readonly byte[] Codes = { 0x26, 0x25, 0x28, 0x27, 0x20 };     // up, left, down, right, space
+    static readonly float[] Angles = { 0, -90, 180, 90, 0 };
+    static readonly Rectangle[] Keys4 = {
+        new Rectangle(85, 40, 66, 60), new Rectangle(11, 110, 66, 60),
+        new Rectangle(85, 110, 66, 60), new Rectangle(159, 110, 66, 60), new Rectangle(11, 40, 66, 60) };
+    static readonly Rectangle CloseBox = new Rectangle(200, 6, 28, 26);
+
+    readonly Timer repeat = new Timer();
+    readonly float s;
+    int held = -1, hover = -1;
+    bool dragging;
+    Point grab;
+
+    // Never takes focus, so the video keeps receiving the keys
+    protected override CreateParams CreateParams
+    {
+        get { var p = base.CreateParams; p.ExStyle |= 0x08000000; return p; }
+    }
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    ArrowKeys()
+    {
+        using (var g = CreateGraphics()) s = g.DpiX / 96f;
+        Text = "Mini Arrows";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        FormBorderStyle = FormBorderStyle.None;
+        TopMost = true;
+        DoubleBuffered = true;
+        AutoScaleMode = AutoScaleMode.None;
+        ClientSize = new Size((int)(236 * s), (int)(188 * s));
+        BackColor = Color.FromArgb(20, 23, 32);
+        using (var path = Round(new RectangleF(0, 0, Width, Height), 18 * s)) Region = new Region(path);
+        StartPosition = FormStartPosition.Manual;
+        var a = Screen.PrimaryScreen.WorkingArea;
+        Location = new Point(a.Right - Width - (int)(24 * s), a.Bottom - Height - (int)(24 * s));
+        object x = Application.UserAppDataRegistry.GetValue("x"), y = Application.UserAppDataRegistry.GetValue("y");
+        if (x is int && y is int && SystemInformation.VirtualScreen.Contains(new Rectangle((int)x, (int)y, Width, Height)))
+            Location = new Point((int)x, (int)y);
+        Opacity = Idle;
+        fade.Tick += delegate {
+            double want = held >= 0 || dragging || Bounds.Contains(Cursor.Position) ? 1 : Idle;
+            if (Opacity != want) Opacity = want;
+        };
+        fade.Start();
+        object t = Application.UserAppDataRegistry.GetValue("light");
+        SetTheme(t is int && (int)t == 1);
+        repeat.Tick += delegate { repeat.Interval = 60; if (held >= 0 && held < 4) Tap(Codes[held]); };
+    }
+
+    const double Idle = 0.6;
+    readonly Timer fade = new Timer { Interval = 100 };
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        Application.UserAppDataRegistry.SetValue("x", Left);
+        Application.UserAppDataRegistry.SetValue("y", Top);
+        base.OnFormClosing(e);
+    }
+
+    static readonly Rectangle GearBox = new Rectangle(168, 6, 28, 26);
+    static readonly Color Blue = Color.FromArgb(70, 125, 255);
+    bool light;
+
+    static Color Pick(bool isLight, int l1, int l2, int l3, int d1, int d2, int d3)
+    {
+        return isLight ? Color.FromArgb(l1, l2, l3) : Color.FromArgb(d1, d2, d3);
+    }
+
+    void SetTheme(bool isLight)
+    {
+        light = isLight;
+        BackColor = Pick(light, 201, 203, 210, 1, 2, 3);
+        TransparencyKey = BackColor;   // this color shows as fully see-through
+        Application.UserAppDataRegistry.SetValue("light", light ? 1 : 0);
+        Invalidate();
+    }
+
+    void ShowSettings()
+    {
+        var menu = new ContextMenuStrip();
+        var dark = (ToolStripMenuItem)menu.Items.Add("Dark", null, delegate { SetTheme(false); });
+        var lite = (ToolStripMenuItem)menu.Items.Add("Light", null, delegate { SetTheme(true); });
+        dark.Checked = !light; lite.Checked = light;
+        menu.Show(this, new Point((int)(GearBox.X * s), (int)(GearBox.Bottom * s)));
+    }
+
+    static GraphicsPath Round(RectangleF r, float radius)
+    {
+        var p = new GraphicsPath();
+        float d = radius * 2;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    static void Fill(Graphics g, RectangleF r, float radius, Color c)
+    {
+        using (var p = Round(r, radius)) using (var b = new SolidBrush(c)) g.FillPath(b, p);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.ScaleTransform(s, s);
+
+        // Small chips so the handle and buttons stay visible without a background
+        Color chip = Pick(light, 252, 253, 255, 46, 53, 72);
+        Fill(g, GearBox, 7, chip);
+        Fill(g, CloseBox, 7, chip);
+        if (hover == 5) Fill(g, CloseBox, 7, Color.FromArgb(200, 60, 75));
+        using (var pen = new Pen(Pick(light, 45, 52, 70, 200, 208, 225), 1.6f))
+        {
+            g.DrawLine(pen, 209, 14, 219, 24);
+            g.DrawLine(pen, 219, 14, 209, 24);
+        }
+
+        if (hover == 6) Fill(g, GearBox, 7, Pick(light, 200, 206, 220, 46, 53, 72));
+        using (var pen = new Pen(Pick(light, 45, 52, 70, 200, 208, 225), 1.6f))
+        {
+            g.DrawEllipse(pen, 177, 14, 10, 10);
+            g.DrawEllipse(pen, 180.5f, 17.5f, 3, 3);
+            for (int t = 0; t < 8; t++)
+            {
+                double an = t * Math.PI / 4;
+                g.DrawLine(pen, 182 + (float)Math.Cos(an) * 5, 19 + (float)Math.Sin(an) * 5,
+                                182 + (float)Math.Cos(an) * 8, 19 + (float)Math.Sin(an) * 8);
+            }
+        }
+
+        for (int i = 0; i < 5; i++)
+        {
+            RectangleF k = Keys4[i];
+            bool down = held == i;
+            Fill(g, new RectangleF(k.X, k.Y + 6, k.Width, k.Height), 12, Pick(light, 165, 172, 190, 8, 10, 15));
+            if (down) k.Y += 4;
+            Color top = down ? Blue
+                      : hover == i ? Pick(light, 238, 241, 248, 62, 70, 94) : Pick(light, 252, 253, 255, 46, 53, 72);
+            Color ink = light && !down ? Color.FromArgb(29, 36, 51) : Color.White;
+            Fill(g, k, 12, top);
+
+            var state = g.Save();
+            g.TranslateTransform(k.X + k.Width / 2, k.Y + k.Height / 2);
+            g.RotateTransform(Angles[i]);
+            using (var pen = new Pen(ink, 3.5f))
+            using (var brush = new SolidBrush(ink))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                if (i < 4)
+                {
+                    g.DrawLine(pen, 0, 11, 0, -10);
+                    g.DrawLines(pen, new[] { new PointF(-9, -2), new PointF(0, -11), new PointF(9, -2) });
+                }
+                else    // play / pause
+                {
+                    g.FillPolygon(brush, new[] { new PointF(-13, -10), new PointF(0, 0), new PointF(-13, 10) });
+                    g.DrawLine(pen, 5, -9, 5, 9);
+                    g.DrawLine(pen, 13, -9, 13, 9);
+                }
+            }
+            g.Restore(state);
+        }
+    }
+
+    int Hit(Point p)
+    {
+        var q = new Point((int)(p.X / s), (int)(p.Y / s));
+        for (int i = 0; i < 5; i++) if (Keys4[i].Contains(q)) return i;
+        if (GearBox.Contains(q)) return 6;
+        return CloseBox.Contains(q) ? 5 : -1;
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Right) { dragging = true; grab = e.Location; return; }
+        if (e.Button != MouseButtons.Left) return;
+        int h = Hit(e.Location);
+        if (h == 6) { ShowSettings(); return; }
+        if (h == 5) { Close(); return; }
+        if (h >= 0) { held = h; Tap(Codes[h]); repeat.Interval = 400; if (h < 4) repeat.Start(); }
+                Invalidate();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (dragging) { var c = Cursor.Position; Location = new Point(c.X - grab.X, c.Y - grab.Y); return; }
+        int h = Hit(e.Location);
+        if (h != hover) { hover = h; Invalidate(); }
+    }
+
+    void Release() { repeat.Stop(); held = -1; dragging = false; Invalidate(); }
+    protected override void OnMouseUp(MouseEventArgs e) { Release(); }
+    protected override void OnMouseCaptureChanged(EventArgs e) { Release(); }
+    protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); }
+
+    static void Tap(byte vk)
+    {
+        uint ext = vk == 0x20 ? 0u : 1u;
+        keybd_event(vk, 0, ext, UIntPtr.Zero);
+        keybd_event(vk, 0, ext | 2, UIntPtr.Zero);
+    }
+
+    [STAThread]
+    static void Main()
+    {
+        SetProcessDPIAware();
+        Application.EnableVisualStyles();
+        Application.Run(new ArrowKeys());
+    }
+}
